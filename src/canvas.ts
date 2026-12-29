@@ -5,19 +5,23 @@ const {
   canvasHeight,
   canvasWidth,
   fontSize,
+  subtitleFontSize,
   horizontalTilt,
   textBaseLine,
   graphOffset,
   paddingX,
   hollowPath,
 } = settings;
-const font = `${fontSize}px RoGSanSrfStd-Bd, GlowSansSC-Normal-Heavy_diff, apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif`;
+const fontFamily = 'RoGSanSrfStd-Bd, GlowSansSC-Normal-Heavy_diff, apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif';
+const font = `${fontSize}px ${fontFamily}`;
 
 export default class LogoCanvas {
   public canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   public textL = 'Blue';
   public textR = 'Archive';
+  private subtitle = '';
+  private redraw = debounce(() => this.draw(), 300);
   private textMetricsL: TextMetrics | null = null;
   private textMetricsR: TextMetrics | null = null;
   private canvasWidthL = canvasWidth / 2;
@@ -38,7 +42,7 @@ export default class LogoCanvas {
     loading.classList.remove('hidden');
     const c = this.ctx;
     //predict canvas width
-    await loadFont(this.textL + this.textR);
+    await loadFont(this.textL + this.textR + this.subtitle);
     loading.classList.add('hidden');
     c.font = font;
     this.textMetricsL = c.measureText(this.textL);
@@ -122,29 +126,59 @@ export default class LogoCanvas {
       canvasHeight,
       canvasHeight
     );
+    if (this.subtitle) {
+      this.drawSubtitle();
+    }
+  }
+  private drawSubtitle() {
+    const c = this.ctx;
+    c.save();
+    c.font = `${subtitleFontSize}px ${fontFamily}`;
+    c.fillStyle = '#2B2B2B';
+    c.textAlign = 'right';
+    const metrics = c.measureText(this.subtitle);
+    const ascent = metrics.actualBoundingBoxAscent;
+    const descent = metrics.actualBoundingBoxDescent;
+    // Fit the slanted ink bounds inside the same crop used for Save and Copy.
+    const right = metrics.actualBoundingBoxRight - horizontalTilt * ascent;
+    const width = metrics.actualBoundingBoxLeft + right - horizontalTilt * descent;
+    const baseline = canvasHeight * textBaseLine;
+    const end = Math.max(this.textMetricsR!.width + baseline * horizontalTilt, canvasHeight / 2);
+    const scale = Math.min(1, (this.textWidthL + end) / Math.max(width, 1));
+    // Leave room for the cross when the subtitle extends under it.
+    const [tipX, tipY] = hollowPath[2];
+    const crossLeft = this.graphOffset.X + (tipX / 500 - 0.5) * canvasHeight;
+    const crossBottom = this.graphOffset.Y + (tipY / 500) * canvasHeight;
+    const belowCross = end - width * scale < crossLeft + 10;
+    const titleBottom = baseline + Math.max(
+      this.textMetricsL!.actualBoundingBoxDescent,
+      this.textMetricsR!.actualBoundingBoxDescent
+    );
+    const top = Math.max(titleBottom + 10, belowCross ? crossBottom : 0);
+    const y = Math.min(top + ascent * scale, canvasHeight - 10 - descent * scale);
+    c.translate(this.canvasWidthL + end - right * scale, y);
+    c.scale(scale, scale);
+    c.transform(1, 0, horizontalTilt, 1, 0, 0);
+    c.fillText(this.subtitle, 0, 0);
+    c.restore();
   }
   bindEvent() {
-    const process = (id: 'textL' | 'textR', el: HTMLInputElement) => {
-      this[id] = el.value;
-      this.draw();
-    };
-    for (const t of ['textL', 'textR']) {
-      const id = t as 'textL' | 'textR';
+    for (const id of ['textL', 'textR', 'subtitle'] as const) {
       const el = document.getElementById(id)! as HTMLInputElement;
+      const update = () => {
+        this[id] = id === 'subtitle' ? el.value.trim() : el.value;
+        this.redraw();
+      };
       el.addEventListener('compositionstart', () => el.setAttribute('composing', ''));
       el.addEventListener('compositionend', () => {
-        process(id, el);
         el.removeAttribute('composing');
+        update();
       });
-      el.addEventListener(
-        'input',
-        debounce(() => {
-          if (el.hasAttribute('composing')) {
-            return;
-          }
-          process(id, el);
-        }, 300)
-      );
+      el.addEventListener('input', () => {
+        if (!el.hasAttribute('composing')) {
+          update();
+        }
+      });
     }
     document.querySelector('#save')!.addEventListener('click', () => this.saveImg());
     document.querySelector('#copy')!.addEventListener('click', () => this.copyImg());
@@ -156,11 +190,11 @@ export default class LogoCanvas {
     const gx = document.querySelector('#graphX')! as HTMLInputElement;
     const gy = document.querySelector('#graphY')! as HTMLInputElement;
     gx.addEventListener('input', () => {
-      this.graphOffset.X = parseInt(gx.value);
+      this.graphOffset.X = gx.valueAsNumber || 0;
       this.draw();
     });
     gy.addEventListener('input', () => {
-      this.graphOffset.Y = parseInt(gy.value);
+      this.graphOffset.Y = gy.valueAsNumber || 0;
       this.draw();
     });
   }
@@ -171,6 +205,11 @@ export default class LogoCanvas {
     this.textWidthR =
       this.textMetricsR!.width +
       (textBaseLine * canvasHeight - this.textMetricsR!.fontBoundingBoxAscent) * horizontalTilt;
+    // Short titles still need enough space to export the subtitle and artwork.
+    if (this.subtitle) {
+      this.textWidthL = Math.max(this.textWidthL, canvasHeight / 2);
+      this.textWidthR = Math.max(this.textWidthR, canvasHeight / 2);
+    }
     //extend canvas
     if (this.textWidthL + paddingX > canvasWidth / 2) {
       this.canvasWidthL = this.textWidthL + paddingX;
@@ -184,7 +223,8 @@ export default class LogoCanvas {
     }
     this.canvas.width = this.canvasWidthL + this.canvasWidthR;
   }
-  generateImg() {
+  async generateImg() {
+    await this.redraw.flush();
     let outputCanvas: HTMLCanvasElement;
     if (
       this.textWidthL + paddingX < canvasWidth / 2 ||
@@ -196,7 +236,7 @@ export default class LogoCanvas {
       const ctx = outputCanvas.getContext('2d')!;
       ctx.drawImage(
         this.canvas,
-        canvasWidth / 2 - this.textWidthL - paddingX,
+        this.canvasWidthL - this.textWidthL - paddingX,
         0,
         this.textWidthL + this.textWidthR + paddingX * 2,
         this.canvas.height,
