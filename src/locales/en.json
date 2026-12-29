@@ -4,6 +4,7 @@
   "save": "SAVE",
   "copy": "COPY",
   "copy-success": "Image copied",
+  "subtitle": "Subtitle (optional)",
   "transparent-background": "Transparent Background",
   "advance": "Advance settings",
   "halo-cross": "Halo & Cross position",
